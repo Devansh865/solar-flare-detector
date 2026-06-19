@@ -750,10 +750,10 @@ export default function App() {
 
             <form onSubmit={handleFITSUpload} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ fontSize: '11px', color: '#8a99ad', textTransform: 'uppercase', letterSpacing: '0.5px' }}>SoLEXS FITS File (.fits)</label>
+                <label style={{ fontSize: '11px', color: '#8a99ad', textTransform: 'uppercase', letterSpacing: '0.5px' }}>SoLEXS Data File (.fits, .lc)</label>
                 <input 
                   type="file" 
-                  accept=".fits" 
+                  accept=".fits,.lc" 
                   required
                   onChange={(e) => setFileSolexs(e.target.files[0])}
                   style={{ background: '#090e18', border: '1px solid var(--panel-border)', padding: '8px', borderRadius: '4px', color: '#f1f3f9', fontSize: '12px' }}
@@ -761,10 +761,10 @@ export default function App() {
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <label style={{ fontSize: '11px', color: '#8a99ad', textTransform: 'uppercase', letterSpacing: '0.5px' }}>HEL1OS FITS File (.fits)</label>
+                <label style={{ fontSize: '11px', color: '#8a99ad', textTransform: 'uppercase', letterSpacing: '0.5px' }}>HEL1OS Data File (.fits, .lc)</label>
                 <input 
                   type="file" 
-                  accept=".fits" 
+                  accept=".fits,.lc" 
                   required
                   onChange={(e) => setFileHel1os(e.target.files[0])}
                   style={{ background: '#090e18', border: '1px solid var(--panel-border)', padding: '8px', borderRadius: '4px', color: '#f1f3f9', fontSize: '12px' }}

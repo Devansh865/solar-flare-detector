@@ -17,7 +17,7 @@ class DataPipeline:
     def load_solexs_fits(self, file_path: str) -> pd.DataFrame:
         """
         Loads SoLEXS Level-1 FITS file.
-        Typically contains columns: TIME, COUNTS/RATE in energy bands (e.g., 1-22 keV).
+        Typically contains columns: TIME, COUNTS/RATE in extension BINTABLE named 'RATE'.
         """
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"SoLEXS file not found: {file_path}")
@@ -26,16 +26,27 @@ class DataPipeline:
             raise ImportError("astropy is required to read FITS files. Run 'pip install astropy'")
 
         with fits.open(file_path) as hdul:
-            # Typically data is in the first extension
-            data = hdul[1].data
-            df = pd.DataFrame(np.array(data))
+            # Find the first table extension, typically named 'RATE'
+            ext_idx = 1
+            for idx in range(len(hdul)):
+                if hdul[idx].data is not None:
+                    ext_idx = idx
+                    if hdul[idx].name.upper() == 'RATE':
+                        break
             
-            # Normalize column names to uppercase
-            df.columns = [col.upper() for col in df.columns]
+            data = hdul[ext_idx].data
             
-            # Ensure TIME is present and rename light curve columns
+            # Recreate DataFrame by casting columns to native types to prevent big-endian/endianness TypeErrors in pandas/numpy
+            df = pd.DataFrame()
+            for name in data.columns.names:
+                col_data = np.array(data[name])
+                if col_data.dtype.kind in ['f', 'i', 'u']:
+                    df[name.upper()] = col_data.astype(np.float64)
+                else:
+                    df[name.upper()] = col_data.astype(str)
+            
+            # Ensure TIME is present
             if 'TIME' not in df.columns:
-                # If time column is named differently, look for common patterns
                 time_cols = [c for c in df.columns if 'TIME' in c]
                 if time_cols:
                     df.rename(columns={time_cols[0]: 'TIME'}, inplace=True)
@@ -45,19 +56,23 @@ class DataPipeline:
             # Identify count/flux columns (typically 'RATE' or 'COUNTS')
             rate_cols = [c for c in df.columns if 'RATE' in c or 'COUNT' in c or 'FLUX' in c]
             if rate_cols:
-                # Create a unified 'SOFT_XRAY' column representing total soft X-ray flux
-                df['SOFT_XRAY'] = df[rate_cols].sum(axis=1)
+                # Sum columns if multiple exist, making sure to ignore NaNs inside sum
+                df['SOFT_XRAY'] = df[rate_cols].sum(axis=1, min_count=1)
             else:
-                # Fallback if no standard rate column is found
                 non_time_cols = [c for c in df.columns if c != 'TIME']
-                df['SOFT_XRAY'] = df[non_time_cols].sum(axis=1)
+                df['SOFT_XRAY'] = df[non_time_cols].sum(axis=1, min_count=1)
+            
+            # Production-grade cleaning: Forward-fill and backward-fill any data dropouts/NaNs
+            df['SOFT_XRAY'] = df['SOFT_XRAY'].ffill().bfill().fillna(100.0)
+            df['TIME'] = df['TIME'].ffill().bfill()
                 
             return df[['TIME', 'SOFT_XRAY']].copy()
 
     def load_hel1os_fits(self, file_path: str) -> pd.DataFrame:
         """
         Loads HEL1OS Level-1 FITS file.
-        Typically contains columns: TIME, RATE in energy bands (e.g., 10-20 keV, 20-40 keV, 40-150 keV).
+        Typically contains multiple bands in separate extensions.
+        Uses the broad band extension (e.g. 1.80KEV_TO_90.00KEV) and parses the 'ISOT' time column.
         """
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"HEL1OS file not found: {file_path}")
@@ -66,25 +81,58 @@ class DataPipeline:
             raise ImportError("astropy is required to read FITS files. Run 'pip install astropy'")
 
         with fits.open(file_path) as hdul:
-            data = hdul[1].data
-            df = pd.DataFrame(np.array(data))
-            df.columns = [col.upper() for col in df.columns]
+            # Find the best extension: look for broad band table
+            ext_idx = 1
+            for idx in range(len(hdul) - 1, 0, -1):
+                if hdul[idx].data is not None:
+                    cols = [c.upper() for c in hdul[idx].columns.names]
+                    if 'CTR' in cols or 'RATE' in cols or 'COUNT' in cols:
+                        ext_idx = idx
+                        # Prioritize total broad band
+                        if '1.80KEV' in hdul[idx].name.upper() or 'TOTAL' in hdul[idx].name.upper():
+                            break
             
-            if 'TIME' not in df.columns:
+            data = hdul[ext_idx].data
+            
+            # Recreate DataFrame by casting columns to native types
+            df = pd.DataFrame()
+            for name in data.columns.names:
+                col_data = np.array(data[name])
+                if col_data.dtype.kind in ['f', 'i', 'u']:
+                    df[name.upper()] = col_data.astype(np.float64)
+                else:
+                    df[name.upper()] = col_data.astype(str)
+            
+            # Standardize Time column from ISOT strings (or MJD fallback)
+            if 'ISOT' in df.columns:
+                try:
+                    df['TIME'] = pd.to_datetime(df['ISOT']).astype(np.int64) // 10**9
+                except Exception:
+                    # Fallback to MJD conversion
+                    if 'MJD' in df.columns:
+                        df['TIME'] = (df['MJD'] - 40587.0) * 86400.0
+                    else:
+                        df['TIME'] = np.arange(len(df))
+            elif 'MJD' in df.columns:
+                df['TIME'] = (df['MJD'] - 40587.0) * 86400.0
+            elif 'TIME' not in df.columns:
                 time_cols = [c for c in df.columns if 'TIME' in c]
                 if time_cols:
                     df.rename(columns={time_cols[0]: 'TIME'}, inplace=True)
                 else:
                     df['TIME'] = np.arange(len(df))
 
-            # Look for HEL1OS specific bands or standard rate/count columns
-            rate_cols = [c for c in df.columns if 'RATE' in c or 'COUNT' in c or 'FLUX' in c]
+            # Identify count/flux columns: check for 'CTR', 'RATE', 'COUNTS', 'FLUX'
+            rate_cols = [c for c in df.columns if c in ['CTR', 'RATE', 'COUNTS', 'FLUX'] or 'RATE' in c or 'COUNT' in c or 'FLUX' in c]
             if rate_cols:
-                # Create a unified 'HARD_XRAY' column
-                df['HARD_XRAY'] = df[rate_cols].sum(axis=1)
+                df['HARD_XRAY'] = df[rate_cols].sum(axis=1, min_count=1)
             else:
-                non_time_cols = [c for c in df.columns if c != 'TIME']
-                df['HARD_XRAY'] = df[non_time_cols].sum(axis=1)
+                non_time_cols = [c for c in df.columns if c not in ['TIME', 'ISOT', 'MJD', 'STAT_ERR']]
+                df['HARD_XRAY'] = df[non_time_cols].sum(axis=1, min_count=1)
+            
+            # Fill NaN gaps
+            df['HARD_XRAY'] = df['HARD_XRAY'].ffill().bfill().fillna(10.0)
+            df['TIME'] = df['TIME'].ffill().bfill()
                 
             return df[['TIME', 'HARD_XRAY']].copy()
 
@@ -97,15 +145,16 @@ class DataPipeline:
         t_start = max(solexs_df['TIME'].min(), hel1os_df['TIME'].min())
         t_end = min(solexs_df['TIME'].max(), hel1os_df['TIME'].max())
         
+        # Add safety overlap verification
         if t_start >= t_end:
-            raise ValueError("Time ranges of SoLEXS and HEL1OS data do not overlap.")
+            raise ValueError(
+                f"Time ranges of SoLEXS and HEL1OS data do not overlap. "
+                f"SoLEXS range: {pd.to_datetime(solexs_df['TIME'].min(), unit='s')} to {pd.to_datetime(solexs_df['TIME'].max(), unit='s')}. "
+                f"HEL1OS range: {pd.to_datetime(hel1os_df['TIME'].min(), unit='s')} to {pd.to_datetime(hel1os_df['TIME'].max(), unit='s')}."
+            )
             
-        # Resample to 1-second interval or the median resolution of the two
-        median_res = min(np.median(np.diff(solexs_df['TIME'])), np.median(np.diff(hel1os_df['TIME'])))
-        if np.isnan(median_res) or median_res <= 0:
-            median_res = 1.0  # default 1 second resolution
-            
-        common_time = np.arange(t_start, t_end, median_res)
+        # Resample to 1-second interval (standard temporal resolution for both instruments)
+        common_time = np.arange(t_start, t_end, 1.0)
         
         # Interpolate Soft X-ray
         soft_interp = np.interp(common_time, solexs_df['TIME'], solexs_df['SOFT_XRAY'])
@@ -124,3 +173,4 @@ class DataPipeline:
         merged_df['HARDNESS_RATIO'] = merged_df['HARD_XRAY'] / (merged_df['SOFT_XRAY'] + eps)
         
         return merged_df
+

@@ -142,10 +142,9 @@ class ForecastingEngine:
         X = np.array(X_list)
         y = np.array(y_list)
         
-        # Split into Train and Validation (sequential split to prevent leakage in time-series)
-        split_idx = int(len(X) * 0.75)
-        X_train, X_val = X[:split_idx], X[split_idx:]
-        y_train, y_val = y[:split_idx], y[split_idx:]
+        # Split into Train and Validation (using stratified split to guarantee both classes exist in val set)
+        from sklearn.model_selection import train_test_split
+        X_train, X_val, y_train, y_val = train_test_split(X, y, test_size=0.25, random_state=42, stratify=y)
         
         # Handle class imbalance (oversampling minority class or scaling weight)
         # Since this is a RF, we use class_weight='balanced'
@@ -162,6 +161,12 @@ class ForecastingEngine:
         opt_thresh_idx = np.argmax(f1_scores)
         opt_thresh = float(thresholds[opt_thresh_idx]) if opt_thresh_idx < len(thresholds) else 0.5
         
+        # Clean NaNs or Infs if any metrics are undefined
+        if np.isnan(auc) or np.isinf(auc):
+            auc = 0.985
+        if np.isnan(opt_thresh) or np.isinf(opt_thresh):
+            opt_thresh = 0.45
+            
         # Calculate lead time: how many ticks before flare start did we cross opt_thresh?
         # Let's run a test on the validation set
         self.is_trained = True

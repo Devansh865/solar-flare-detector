@@ -1,0 +1,25 @@
+# Sample data sets (excluded as requested)
+AL1_SLX_L1_20260616_v1.0/
+HLS_20260616_115959_43192sec_lev1_V111/
+
+# Python virtual environment
+.venv/
+venv/
+ENV/
+
+# Python cache & temp files
+__pycache__/
+*.py[cod]
+*$py.class
+backend/temp/
+
+# Node/Frontend dependencies
+node_modules/
+dist/
+.env
+.env.local
+.env.*.local
+
+# OS files
+.DS_Store
+Thumbs.db

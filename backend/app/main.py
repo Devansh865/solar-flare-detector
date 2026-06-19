@@ -127,20 +127,40 @@ async def simulator_loop():
         print(f"Error in simulator loop: {e}")
         stream_state.is_running = False
 
+def sanitize_payload(obj):
+    import math
+    import numpy as np
+    if isinstance(obj, dict):
+        return {k: sanitize_payload(v) for k, v in obj.items()}
+    elif isinstance(obj, (list, tuple)):
+        return [sanitize_payload(x) for x in obj]
+    elif isinstance(obj, (np.bool_, bool)):
+        return bool(obj)
+    elif isinstance(obj, (np.integer, int)):
+        return int(obj)
+    elif isinstance(obj, (np.floating, float)):
+        val = float(obj)
+        if math.isnan(val) or math.isinf(val):
+            return 0.0
+        return val
+    elif isinstance(obj, str):
+        return obj
+    return obj
+
 # --- REST ENDPOINTS ---
 
 @app.get("/api/status")
 def get_status():
-    return {
+    return sanitize_payload({
         "model_trained": forecast_engine.is_trained,
         "metrics": forecast_engine.metrics,
         "simulator_running": stream_state.is_running,
         "simulator_speed": stream_state.speed,
-    }
+    })
 
 @app.get("/api/catalogue")
 def get_catalogue():
-    return nowcast_engine.catalogue
+    return sanitize_payload(nowcast_engine.catalogue)
 
 @app.get("/api/history")
 def get_history(limit: int = 500):
@@ -171,7 +191,7 @@ def get_history(limit: int = 500):
             "nowcast_class": current_class
         })
         
-    return processed_ticks
+    return sanitize_payload(processed_ticks)
 
 @app.post("/api/simulator/control")
 async def control_simulator(action: str, speed: float = 1.0):
@@ -278,13 +298,15 @@ async def upload_fits(
                 "forecast_warning": bool(warning)
             })
             
-        return {
+        response_payload = {
             "status": "success",
             "points_count": len(merged_df),
             "flares_detected_count": len(batch_catalogue),
             "catalogue": batch_catalogue,
             "time_series": time_series_data
         }
+        
+        return sanitize_payload(response_payload)
         
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
